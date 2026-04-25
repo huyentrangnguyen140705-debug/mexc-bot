@@ -1,0 +1,104 @@
+import requests
+import pandas as pd
+import numpy as np
+import time
+from datetime import datetime
+
+# ══════════════════════════════════════
+TELEGRAM_TOKEN   = "8680343550:AAEfq-WHZy61uYoM9gfkaVWyGgCIysW9mFM"   
+TELEGRAM_CHAT_ID = "8082249155"     
+# ══════════════════════════════════════
+
+SCAN_INTERVAL  = 60
+RSI_OVERSOLD   = 30
+RSI_OVERBOUGHT = 70
+VOLUME_SPIKE_X = 2.0
+
+SYMBOLS = [
+    "BTC_USDT","ETH_USDT","SOL_USDT","BNB_USDT","XRP_USDT",
+    "DOGE_USDT","ADA_USDT","AVAX_USDT","LINK_USDT","DOT_USDT",
+    "MATIC_USDT","LTC_USDT","UNI_USDT","ATOM_USDT","FIL_USDT",
+    "NEAR_USDT","APT_USDT","ARB_USDT","OP_USDT","INJ_USDT",
+    "SUI_USDT","TIA_USDT","WLD_USDT","PEPE_USDT","BONK_USDT",
+]
+
+def send_telegram(message):
+    url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
+    try:
+        requests.post(url, json={"chat_id": TELEGRAM_CHAT_ID, "text": message, "parse_mode": "HTML"}, timeout=5)
+    except Exception as e:
+        print(f"  [Telegram lỗi] {e}")
+
+def get_klines(symbol, interval="Min15", limit=30):
+    url = f"https://contract.mexc.com/api/v1/contract/kline/{symbol}"
+    try:
+        r = requests.get(url, params={"interval": interval, "limit": limit}, timeout=5)
+        d = r.json().get("data", {})
+        if d:
+            df = pd.DataFrame({"close": d["close"], "volume": d["vol"]}).astype(float)
+            return df
+    except:
+        pass
+    return None
+
+def calc_rsi(closes, period=14):
+    delta = closes.diff()
+    gain  = delta.clip(lower=0).rolling(period).mean()
+    loss  = (-delta.clip(upper=0)).rolling(period).mean()
+    return round(float((100 - 100 / (1 + gain / (loss + 1e-9))).iloc[-1]), 1)
+
+def analyze(symbol):
+    df = get_klines(symbol)
+    if df is None or len(df) < 22:
+        return None
+    rsi       = calc_rsi(df["close"])
+    vol_ratio = round(float(df["volume"].iloc[-1]) / (float(df["volume"].iloc[-21:-1].mean()) + 1e-9), 2)
+    price     = float(df["close"].iloc[-1])
+    signal, reasons = None, []
+    if rsi < RSI_OVERSOLD:
+        signal = "LONG";  reasons.append(f"RSI={rsi} (quá bán)")
+    elif rsi > RSI_OVERBOUGHT:
+        signal = "SHORT"; reasons.append(f"RSI={rsi} (quá mua)")
+    if vol_ratio >= VOLUME_SPIKE_X:
+        reasons.append(f"Volume spike {vol_ratio}×")
+        if signal is None: signal = "WATCH"
+    if not signal:
+        return None
+    return {"symbol": symbol, "price": price, "rsi": rsi, "vol_ratio": vol_ratio, "signal": signal, "reasons": " | ".join(reasons)}
+
+def format_msg(results, now):
+    e = {"LONG":"🟢","SHORT":"🔴","WATCH":"⚡"}
+    lines = [f"<b>📡 MEXC Signal Bot [{now}]</b>\n"]
+    for r in results:
+        lines.append(f"{e.get(r['signal'],'❓')} <b>{r['symbol']}</b> → <b>{r['signal']}</b>\n   Giá: <code>{r['price']}</code>\n   {r['reasons']}\n")
+    lines.append(f"🔍 {len(results)} tín hiệu / {len(SYMBOLS)} cặp")
+    return "\n".join(lines)
+
+# ── CHẠY BOT ──────────────────────────────────────────────────
+print("=" * 55)
+print("  MEXC SIGNAL BOT — Telegram Edition")
+print(f"  Quét {len(SYMBOLS)} cặp | Mỗi {SCAN_INTERVAL}s")
+print("=" * 55)
+send_telegram(f"🤖 <b>Bot khởi động!</b>\nĐang quét {len(SYMBOLS)} cặp MEXC Futures...")
+print("✅ Telegram OK — Bot đang chạy, Ctrl+C để dừng\n")
+
+scan = 0
+while True:
+    scan += 1
+    now = datetime.now().strftime("%H:%M:%S %d/%m")
+    print(f"[Scan #{scan}] {now} ...", end=" ", flush=True)
+    signals = []
+    for sym in SYMBOLS:
+        r = analyze(sym)
+        if r: signals.append(r)
+        time.sleep(0.3)
+    print(f"{len(signals)} tín hiệu")
+    if signals:
+        for s in signals:
+            print(f"  {'🟢' if s['signal']=='LONG' else '🔴' if s['signal']=='SHORT' else '⚡'} {s['symbol']:14} {s['signal']:6}  {s['reasons']}")
+        send_telegram(format_msg(signals, now))
+        print(f"  📨 Đã gửi Telegram")
+    else:
+        print("  Không có tín hiệu.")
+    print(f"  Chờ {SCAN_INTERVAL}s...\n")
+    time.sleep(SCAN_INTERVAL)
